@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -35,6 +35,18 @@ class Settings(BaseSettings):
         default="AbkhaziaListingsBot/1.0 (+aggregator; contact via site owner agreement)",
         alias="HTTP_USER_AGENT",
     )
+
+    @field_validator("admin_telegram_id", "webhook_port", mode="before")
+    @classmethod
+    def _empty_int(cls, v, info):
+        """Пустая строка в .env (например «ADMIN_TELEGRAM_ID=») — значение по умолчанию, а не ошибка запуска."""
+        if isinstance(v, str):
+            v = v.strip()
+            if v == "":
+                return cls.model_fields[info.field_name].default
+            if not v.lstrip("-").isdigit():
+                raise ValueError(f"{info.field_name.upper()} должен быть числом, получено: {v[:20]!r}")
+        return v
 
 
 @lru_cache

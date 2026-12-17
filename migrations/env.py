@@ -1,4 +1,5 @@
 """Alembic env: URL берётся из DATABASE_URL (asyncpg → psycopg2 для миграций)."""
+import os
 from logging.config import fileConfig
 
 from alembic import context
@@ -15,7 +16,9 @@ target_metadata = Base.metadata
 
 
 def sync_url() -> str:
-    return get_settings().database_url.replace("+asyncpg", "+psycopg2")
+    # Миграциям нужен только адрес БД — остальные настройки (токен, ID админа) не требуются.
+    url = os.environ.get("DATABASE_URL") or get_settings().database_url
+    return url.replace("+asyncpg", "+psycopg2")
 
 
 def run_migrations_offline() -> None:
