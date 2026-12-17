@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 from typing import Callable
@@ -86,6 +87,9 @@ class ConfigurableParser(BaseParser):
                 raw.location_text = text_of(card, lf.get("location")) or None
                 if lf.get("date"):
                     raw.published_at = parse_ru_date(text_of(card, lf.get("date")))
+                sig_sel = lf.get("signature")
+                sig_text = text_of(card, sig_sel) if sig_sel else node_text(card)
+                raw.list_signature = hashlib.sha256(sig_text.encode()).hexdigest()
                 items.append(raw)
         else:
             for link in find_links(tree, page_url, pat):

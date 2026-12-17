@@ -183,6 +183,7 @@ class Listing(Base):
     photo_urls: Mapped[list[str]] = mapped_column(ARRAY(Text), default=list)
     photo_file_ids: Mapped[list[str]] = mapped_column(ARRAY(Text), default=list)
     content_hash: Mapped[str | None] = mapped_column(String(64))
+    list_signature: Mapped[str | None] = mapped_column(String(64))
 
     auto: Mapped["AutoDetails | None"] = relationship(cascade="all, delete-orphan", passive_deletes=True, lazy="selectin")
     prop: Mapped["PropertyDetails | None"] = relationship(cascade="all, delete-orphan", passive_deletes=True, lazy="selectin")

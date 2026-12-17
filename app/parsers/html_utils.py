@@ -172,7 +172,7 @@ def parse_ru_date(text: str | None, now: datetime | None = None) -> datetime | N
     now = now or datetime.now(MSK)
     t = text.lower()
     tm = re.search(r"(\d{1,2}):(\d{2})", t)
-    hh, mm = (int(tm.group(1)), int(tm.group(2))) if tm else (12, 0)
+    hh, mm = (int(tm.group(1)), int(tm.group(2))) if tm else (0, 0)  # время не указано — не выдумываем
     if "сегодня" in t:
         d = now
     elif "вчера" in t:

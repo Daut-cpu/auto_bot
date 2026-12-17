@@ -39,7 +39,10 @@ def safe_text(text: str | None) -> str:
 
 
 def _fmt_date(dt: datetime) -> str:
-    return dt.astimezone(MSK).strftime("%d.%m.%Y %H:%M")
+    local = dt.astimezone(MSK)
+    if local.hour == 0 and local.minute == 0 and local.second == 0:
+        return local.strftime("%d.%m.%Y")  # на сайте только дата
+    return local.strftime("%d.%m.%Y %H:%M")
 
 
 def _num(v) -> str:
@@ -89,8 +92,10 @@ def characteristics(li: Listing) -> list[str]:
         if p.rooms:
             out.append(f"{p.rooms}-комн.")
         if p.area:
-            unit = "сот." if p.property_type == "land" and p.area < 200 else "м²"
-            out.append(f"{p.area.normalize():f} {unit}")
+            if p.property_type == "land":
+                out.append(f"{(p.area / 100).normalize():f} сот.")
+            else:
+                out.append(f"{p.area.normalize():f} м²")
         if p.floor is not None:
             out.append(f"этаж {p.floor}" + (f"/{p.floors_total}" if p.floors_total else ""))
         elif p.floors_total:

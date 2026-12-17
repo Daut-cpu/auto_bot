@@ -25,6 +25,8 @@ class RawListing:
     hints: dict[str, str] = field(default_factory=dict)  # подсказки парсера (тип объекта, тип аренды…)
     sold: bool = False
     details_loaded: bool = False
+    # Отпечаток данных карточки в выдаче (заголовок/цена/локация): изменился → перезагрузить карточку
+    list_signature: str | None = None
 
 
 @dataclass

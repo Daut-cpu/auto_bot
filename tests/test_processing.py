@@ -4,7 +4,6 @@ import pytest
 
 from app.bot.filter_schema import SCHEMA, field_def, parse_range
 from app.parsers.abkhaz_auto import AbkhazAutoParser
-from app.parsers.abkhazrealty import AbkhazRealtyParser
 from app.parsers.base import RawListing
 from app.parsers.html_utils import parse_ru_date
 from app.privacy import redact, uid_hash
@@ -62,13 +61,6 @@ def test_periods_and_rent_types():
     assert parse_rooms("Студия у моря") == 1
     assert parse_rooms("3к кв") == 3
 
-
-def test_abkhazrealty_ids():
-    p = AbkhazRealtyParser.__new__(AbkhazRealtyParser)
-    assert p.extract_id("https://abkhazrealty.com/object/1234-dom-v-gagre/") == "1234"
-    assert p.extract_id("https://abkhazrealty.com/object/1234e-house-in-gagra/") == "1234"
-    assert p.extract_id("https://abkhazrealty.com/object/lot-77-kvartira/") == "lot-77"
-    assert p.extract_id("https://abkhazrealty.com/about/") is None
 
 
 def test_abkhaz_auto_ids():

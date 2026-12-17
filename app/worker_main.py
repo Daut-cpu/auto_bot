@@ -61,7 +61,10 @@ async def run_source(sm: async_sessionmaker[AsyncSession], source_id: int, alert
         run_id = run.id
 
     parser_cls = get_parser_class(code)
-    http = PoliteHttpClient(get_settings().http_user_agent, delay_sec=float(cfg.get("request_delay_sec", 1.5)))
+    defaults = dict(getattr(parser_cls, "default_config", {}) or {})
+    http = PoliteHttpClient(
+        get_settings().http_user_agent, delay_sec=float({**defaults, **cfg}.get("request_delay_sec", 1.5))
+    )
     error: str | None = None
     blocked = False
     try:

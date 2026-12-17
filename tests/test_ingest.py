@@ -122,3 +122,22 @@ async def test_deferred_details_not_created(sm):
         r.hints["details_deferred"] = "1"
         st = await run(s, src, [r])
         assert st.new == 0 and await count(s, Listing) == 0 and await count(s, ListingRegistry) == 0
+
+
+async def test_list_signature_controls_detail_refresh(sm):
+    from app.services.ingest import make_need_details
+
+    async with sm() as s:
+        src = await _source(s)
+        r = raw("1")
+        r.list_signature = "sig-a"
+        await run(s, src, [r])
+        idx = await load_index(s, src.id)
+        need = make_need_details(idx, 90, NOW)
+        same = raw("1", loaded=False)
+        same.list_signature = "sig-a"
+        changed = raw("1", loaded=False)
+        changed.list_signature = "sig-b"
+        assert need(same) is False  # выдача не изменилась — карточку не перезагружаем
+        assert need(changed) is True  # цена/заголовок в выдаче изменились
+        assert need(raw("999", loaded=False)) is True  # новое объявление

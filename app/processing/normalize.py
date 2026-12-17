@@ -33,6 +33,8 @@ from app.processing.urls import normalize_url, url_hash
 PROPERTY_TYPES = {"apartment": "Квартира", "house": "Дом", "land": "Земельный участок"}
 RENT_TYPE_LABELS = {"daily": "Посуточно", "long": "Длительно", "winter": "Зимовка"}
 
+MIN_REAL_PRICE = Decimal(100)
+
 _LOC_LABELS = ("город", "район", "населенный пункт", "населённый пункт", "местоположение", "расположение", "локация", "регион")
 _ADDR_LABELS = ("адрес", "улица")
 
@@ -62,6 +64,7 @@ class NormalizedListing:
     details_loaded: bool = False
     deferred: bool = False
     unrecognized_location: str | None = None
+    list_signature: str | None = None
     extra: dict = field(default_factory=dict)
 
 
@@ -116,6 +119,8 @@ def normalize(
 
     price_text = raw.price_text or _attr(attrs, "цена", "стоимость")
     amount, currency = parse_price(price_text)
+    if amount is not None and amount < MIN_REAL_PRICE:
+        amount, currency = None, None  # «1 ₽» и т. п. — заглушка «цена по запросу», не цена
     if amount is not None and currency is None:
         # Валюта не указана явно: на рублёвых источниках цифры без знака — рубли, только если в
         # конфигурации источника задана валюта по умолчанию (hints.default_currency).
@@ -191,7 +196,25 @@ def normalize(
         details_loaded=raw.details_loaded,
         deferred=raw.hints.get("details_deferred") == "1",
         unrecognized_location=unrecognized,
+        list_signature=raw.list_signature,
     )
+
+
+def _area_m2(text: str | None, default_unit: str = "") -> Decimal | None:
+    """Площадь в м²: «90 кв.м.» → 90, «15 сот.» → 1500, «1 га» → 10000. Заглушки (≤ 1 м²) — не значение."""
+    if not text:
+        return None
+    d = parse_decimal(text, 0.01, 10_000_000)
+    if d is None:
+        return None
+    t = text.lower()
+    if "га" in re.sub(r"[^а-я]", " ", t).split() or re.search(r"\bгектар", t):
+        d *= 10000
+    elif "сот" in t or (default_unit == "сот" and not re.search(r"м2|м²|кв", t)):
+        d *= 100
+    if d <= 1:
+        return None
+    return d.quantize(Decimal("0.01")).normalize()
 
 
 def _auto_details(title: str, attrs: dict[str, str], hints: dict, known_makes: list[str] | None) -> dict:
@@ -249,10 +272,9 @@ def _property_details(title: str, attrs: dict[str, str], hints: dict, descriptio
         rooms = parse_int(rooms_text, 1, 50) or parse_rooms(rooms_text)
     if rooms is None:
         rooms = parse_rooms(title)
-    area = parse_decimal(_attr(attrs, "общая площадь", "площадь", exclude=("участ", "кухн", "жил")), 1, 100000)
+    area = _area_m2(_attr(attrs, "общая площадь", "площадь", exclude=("участ", "кухн", "жил")))
     if area is None and ptype == "land":
-        sotki = _attr(attrs, "площадь участка", "участок")
-        area = parse_decimal(sotki, 0.1, 100000)
+        area = _area_m2(_attr(attrs, "площадь участка", "участок"), default_unit="сот")
     floor = floors_total = None
     floor_text = _attr(attrs, "этаж", exclude=("этажност", "этажей", "всего"))
     if floor_text:

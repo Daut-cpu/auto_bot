@@ -30,6 +30,7 @@ from app.services import settings as st
 log = logging.getLogger(__name__)
 
 DETAIL_REFRESH_HOURS = 24
+SIGNATURE_RECHECK_DAYS = 7
 
 
 def utcnow() -> datetime:
@@ -92,6 +93,11 @@ def make_need_details(index: _Index, max_age_days: int, now: datetime):
         li = index.listing_for(raw.external_id, uhash)
         if li is not None:
             checked = li.details_checked_at
+            if raw.list_signature:
+                # Данные в выдаче изменились → перезагрузить карточку; иначе — редкая сверка раз в 7 дней
+                if li.list_signature != raw.list_signature:
+                    return True
+                return checked is None or checked < now - timedelta(days=SIGNATURE_RECHECK_DAYS)
             return checked is None or checked < now - timedelta(hours=DETAIL_REFRESH_HOURS)
         reg = index.registry_for(raw.external_id, uhash)
         if reg is not None and reg.first_seen_at < now - timedelta(days=max_age_days):
@@ -166,6 +172,8 @@ async def ingest(session: AsyncSession, source: Source, result: ParseResult, ind
             seen_ids.add(li.id)
             li.last_seen_at = now
             li.missed_passes = 0
+            if n.details_loaded or (n.list_signature and n.list_signature == li.list_signature):
+                li.list_signature = n.list_signature
             if n.details_loaded:
                 li.details_checked_at = now
                 if n.content_hash != li.content_hash:
@@ -212,7 +220,7 @@ async def ingest(session: AsyncSession, source: Source, result: ParseResult, ind
             updated_at=now, details_checked_at=now, status=ListingStatus.ACTIVE, missed_passes=0,
             # Повторно найденное (есть в реестре) и найденное при прогреве — не рассылается как новое.
             notify_state=NotifyState.PENDING if (is_new and not source.warmup_mode) else NotifyState.SKIP,
-            photo_urls=[], photo_file_ids=[],
+            photo_urls=[], photo_file_ids=[], list_signature=n.list_signature,
         )
         _fill(li, n)
         if li.published_at is None and reg.published_at is not None:
