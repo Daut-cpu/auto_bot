@@ -1,0 +1,5 @@
+FROM postgres:16-alpine
+RUN apk add --no-cache gnupg bash
+COPY scripts/backup.sh scripts/backup-loop.sh scripts/restore.sh scripts/export-journal.sh /usr/local/bin/
+RUN chmod +x /usr/local/bin/*.sh
+CMD ["/usr/local/bin/backup-loop.sh"]
