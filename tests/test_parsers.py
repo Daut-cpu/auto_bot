@@ -198,3 +198,16 @@ async def test_details_saved_in_batches_per_section():
     await http.aclose()
     assert batches == [["101", "102"], ["103"]]
     assert len(res.listings) == 3
+
+
+async def test_detail_budget_shared_between_sections():
+    list_a = '<a href="/object/201-a/">a</a><a href="/object/202-a/">a</a><a href="/object/203-a/">a</a>'
+    list_b = '<a href="/object/301-b/">b</a><a href="/object/302-b/">b</a>'
+    http = client({"/robots.txt": (200, ""), "/a/": (200, list_a), "/b/": (200, list_b)})
+    cfg = {"sections": [{"url": "https://example.test/a/", "category": "property"},
+                        {"url": "https://example.test/b/", "category": "property"}],
+           "max_details_per_run": 3}
+    res = await DemoParser(http, cfg).collect(lambda raw: True)
+    await http.aclose()
+    loaded = sorted(r.external_id for r in res.listings if r.details_loaded)
+    assert loaded == ["201", "301", "302"]  # 1 карточка первому разделу, остаток 2 — второму
