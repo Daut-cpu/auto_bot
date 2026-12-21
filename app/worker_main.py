@@ -81,7 +81,10 @@ async def run_source(
             parser = parser_cls(http, cfg)
             result, stats = await run_parser(s, src, parser)
             deferred = sum(1 for r in result.listings if r.hints.get("details_deferred") == "1")
-            if src.warmup_mode and result.complete and deferred == 0 and not result.errors:
+            done = result.warmup_done if result.warmup_done is not None else (
+                result.complete and deferred == 0 and not result.errors
+            )
+            if src.warmup_mode and done:
                 src.warmup_mode = False  # первичная загрузка завершена
             src.last_success_at = utcnow()
             src.last_found = stats.found

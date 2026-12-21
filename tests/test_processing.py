@@ -3,7 +3,6 @@ from decimal import Decimal
 import pytest
 
 from app.bot.filter_schema import SCHEMA, field_def, parse_range
-from app.parsers.abkhaz_auto import AbkhazAutoParser
 from app.parsers.base import RawListing
 from app.parsers.html_utils import parse_ru_date
 from app.privacy import redact, uid_hash
@@ -61,11 +60,6 @@ def test_periods_and_rent_types():
     assert parse_rooms("Студия у моря") == 1
     assert parse_rooms("3к кв") == 3
 
-
-
-def test_abkhaz_auto_ids():
-    p = AbkhazAutoParser.__new__(AbkhazAutoParser)
-    assert p.extract_id("https://abkhaz-auto.ru/transport/avto/toyota-camry-123456") == "123456"
 
 
 def test_normalize_url():

@@ -36,6 +36,9 @@ class ParseResult:
     complete: bool = True
     errors: list[str] = field(default_factory=list)
     gone_urls: list[str] = field(default_factory=list)  # карточки с 404 / «продано»
+    checked_urls: list[str] = field(default_factory=list)  # перепроверенные карточки: ещё на сайте
+    # Явный признак завершения первичной загрузки (для инкрементальных парсеров); None — по complete
+    warmup_done: bool | None = None
 
 
 class BaseParser(ABC):
