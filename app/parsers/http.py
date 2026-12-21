@@ -55,6 +55,8 @@ class PoliteHttpClient:
         self._robots: dict[str, RobotFileParser | None] = {}
         self._lock = asyncio.Lock()
         self.requests_made = 0
+        # Время последнего обращения к сайту: «завис» = давно нет запросов, а не «долго идёт проход»
+        self.last_activity = time.monotonic()
 
     async def aclose(self) -> None:
         await self._client.aclose()
@@ -66,6 +68,7 @@ class PoliteHttpClient:
             if wait > 0:
                 await asyncio.sleep(wait)
             self._last_request[host] = time.monotonic()
+            self.last_activity = self._last_request[host]
 
     async def _robots_for(self, url: str) -> RobotFileParser | None:
         parts = urlsplit(url)

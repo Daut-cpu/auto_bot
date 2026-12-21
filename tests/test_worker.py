@@ -58,7 +58,7 @@ async def test_parsers_are_independent(sm, monkeypatch):
 async def test_scheduler_respects_enabled_and_manual_run(sm, monkeypatch):
     started: list[int] = []
 
-    async def fake_run(sm_, sid, alerts):
+    async def fake_run(sm_, sid, alerts, clients=None):
         started.append(sid)
 
     monkeypatch.setattr(wm, "run_source", fake_run)
@@ -99,3 +99,49 @@ async def test_currency_fetch_and_conversion(sm):
         await s.flush()
         await currency.convert_listing(s, li)
         assert li.price_rub is None
+
+
+async def test_interrupted_run_keeps_saved_listings(sm):
+    """Прерванный проход не теряет уже загруженные объявления (сохраняются пачками)."""
+    from app.services.ingest import run_parser
+    from tests.test_parsers import LIST_1, LIST_2, DemoParser, client
+
+    http = client({"/robots.txt": (200, ""), "/": (200, LIST_1), "/page/2/": (200, LIST_2)})
+    orig_get = http.get_text
+
+    async def get_text(url):
+        if "/object/103" in url:
+            raise asyncio.CancelledError  # как при отмене зависшего прохода
+        return await orig_get(url)
+
+    http.get_text = get_text
+    async with sm() as s:
+        src = (await s.execute(select(Source).where(Source.code == "abkhazrealty"))).scalar_one()
+        src.domains, src.photo_domains = ["example.test"], ["example.test"]
+        await s.commit()
+        try:
+            await run_parser(s, src, DemoParser(http, {"save_batch_size": 1}))
+        except asyncio.CancelledError:
+            pass
+    await http.aclose()
+    async with sm() as s:
+        ids = sorted(li.external_id for li in (await s.execute(select(Listing))).scalars().all())
+    assert ids == ["101", "102"]
+
+
+def test_stuck_means_no_activity_not_long_run():
+    import time
+
+    w = wm.Worker(None, None, wm.AdminAlerts(None, None))
+    now = datetime.now(timezone.utc)
+    src = Source(id=1, code="x", name="x", running_since=now - timedelta(minutes=90))
+
+    class Http:
+        last_activity = time.monotonic()
+
+    w.clients[1] = Http()
+    assert not w._is_stuck(src, now, 15)  # идёт давно, но запросы идут
+    Http.last_activity = time.monotonic() - 16 * 60
+    assert w._is_stuck(src, now, 15)  # 16 мин тишины
+    del w.clients[1]
+    assert w._is_stuck(src, now, 15)  # нет клиента — по времени старта

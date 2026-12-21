@@ -183,3 +183,18 @@ def test_placeholder_price_and_land_area(resolver):
     land = RawListing(url="https://abkhazrealty.com/object/3241-uchastok/", category="property",
                       hints={"deal": "sale", "property_type": "land"}, title="Участок", attrs={"Площадь": "15 сот."}, details_loaded=True)
     assert normalize(land, 1, resolver).prop["area"] == Decimal(1500)
+
+
+async def test_details_saved_in_batches_per_section():
+    http = client({"/robots.txt": (200, ""), "/": (200, LIST_1), "/page/2/": (200, LIST_2)})
+    p = DemoParser(http, {"save_batch_size": 2})
+    batches: list[list[str]] = []
+
+    async def on_batch(batch):
+        batches.append([r.external_id for r in batch])
+
+    p.on_batch = on_batch
+    res = await p.collect(lambda raw: True)
+    await http.aclose()
+    assert batches == [["101", "102"], ["103"]]
+    assert len(res.listings) == 3
