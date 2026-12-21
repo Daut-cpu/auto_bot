@@ -45,6 +45,7 @@ class IngestStats:
     removed: int = 0
     unrecognized_locations: int = 0
     new_listing_ids: list[int] = field(default_factory=list)
+    flood_guard: bool = False  # сработал предохранитель массовой рассылки
 
 
 class _Index:
@@ -144,8 +145,12 @@ def _fill(li: Listing, n: NormalizedListing) -> None:
     _apply_details(li, n)
 
 
-async def ingest(session: AsyncSession, source: Source, result: ParseResult, index: _Index, now: datetime | None = None) -> IngestStats:
+async def ingest(
+    session: AsyncSession, source: Source, result: ParseResult, index: _Index, now: datetime | None = None,
+    notify: bool = True,
+) -> IngestStats:
     now = now or utcnow()
+    notify_since = now - timedelta(hours=int(await st.get(session, "notify_max_age_hours")))
     stats = IngestStats(found=len(result.listings))
     resolver = await reference.get_resolver(session)
     makes = await reference.known_makes(session)
@@ -219,7 +224,10 @@ async def ingest(session: AsyncSession, source: Source, result: ParseResult, ind
             source_id=source.id, external_id=n.external_id, first_seen_at=reg.first_seen_at, last_seen_at=now,
             updated_at=now, details_checked_at=now, status=ListingStatus.ACTIVE, missed_passes=0,
             # Повторно найденное (есть в реестре) и найденное при прогреве — не рассылается как новое.
-            notify_state=NotifyState.PENDING if (is_new and not source.warmup_mode) else NotifyState.SKIP,
+            # Старое по дате публикации (например, «поднятое» на сайте) — в поиске есть, но не рассылается.
+            notify_state=NotifyState.PENDING
+            if (notify and is_new and not source.warmup_mode and (n.published_at is None or n.published_at >= notify_since))
+            else NotifyState.SKIP,
             photo_urls=[], photo_file_ids=[], list_signature=n.list_signature,
         )
         _fill(li, n)
@@ -286,15 +294,35 @@ async def mark_listing_gone(session: AsyncSession, listing_id: int) -> None:
     )
 
 
+async def _flood_guard(session: AsyncSession, total: IngestStats, part: IngestStats, cap: int) -> None:
+    """Предохранитель: слишком много «новых» за проход — признак сбоя (сайт отдал старые объявления как новые,
+    сбросился прогрев и т. п.). Такие объявления сохраняются, но не рассылаются; админ получает оповещение."""
+    pending = len(total.new_listing_ids) + len(part.new_listing_ids)
+    if not total.flood_guard and pending <= cap:
+        return
+    total.flood_guard = True
+    ids = total.new_listing_ids + [i for i in part.new_listing_ids if i not in total.new_listing_ids]
+    if ids:
+        await session.execute(
+            update(Listing).where(Listing.id.in_(ids), Listing.notify_state == NotifyState.PENDING)
+            .values(notify_state=NotifyState.SKIP)
+        )
+    total.new_listing_ids.clear()
+    part.new_listing_ids.clear()
+
+
 async def run_parser(session: AsyncSession, source: Source, parser: BaseParser) -> tuple[ParseResult, IngestStats]:
     index = await load_index(session, source.id)
     max_age = int(await st.get(session, "listing_max_age_days"))
     partial = IngestStats()
+    cap = int(await st.get(session, "max_new_notify_per_pass"))
 
     async def save_batch(batch: list[RawListing]) -> None:
         # Промежуточное сохранение: новые/обновлённые объявления видны сразу. «Снято» здесь не считается
         # (complete=False) — это делает только итоговый вызов по полной выдаче.
-        part = await ingest(session, source, ParseResult(listings=list(batch), complete=False), index)
+        part = await ingest(session, source, ParseResult(listings=list(batch), complete=False), index,
+                            notify=not partial.flood_guard)
+        await _flood_guard(session, partial, part, cap)
         await session.commit()
         partial.new += part.new
         partial.updated += part.updated
@@ -322,7 +350,9 @@ async def run_parser(session: AsyncSession, source: Source, parser: BaseParser) 
         )
         parser.recheck_urls = [u for (u,) in rows.all() if u]
     result = await parser.collect(need)
-    stats = await ingest(session, source, result, index)
+    stats = await ingest(session, source, result, index, notify=not partial.flood_guard)
+    await _flood_guard(session, partial, stats, cap)
+    stats.flood_guard = partial.flood_guard
     stats.new += partial.new
     stats.updated += partial.updated
     stats.removed += partial.removed

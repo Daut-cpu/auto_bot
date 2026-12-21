@@ -103,6 +103,13 @@ async def run_source(
             await s.commit()
             log.info("source %s: found=%d new=%d updated=%d removed=%d complete=%s",
                      code, stats.found, stats.new, stats.updated, stats.removed, result.complete)
+            if stats.flood_guard:
+                await alerts.send(
+                    f"flood:{code}",
+                    f"Источник {src.name}: за проход слишком много «новых» объявлений ({stats.new}). "
+                    "Рассылка по ним остановлена предохранителем, объявления доступны в поиске. "
+                    "Порог — «max_new_notify_per_pass» в настройках.",
+                )
     except (SourceBlockedError, RobotsDisallowedError) as e:
         blocked = True
         error = f"{type(e).__name__}: {str(e)[:200]}"

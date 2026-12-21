@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import delete, func, select
 
 from app.db.models import Listing, ListingRegistry, NotifyState, Source
-from app.parsers.base import ParseResult, RawListing
+from app.parsers.base import BaseParser, ParseResult, RawListing
 from app.services.ingest import ingest, load_index
 
 NOW = datetime.now(timezone.utc)
@@ -141,3 +141,43 @@ async def test_list_signature_controls_detail_refresh(sm):
         assert need(same) is False  # выдача не изменилась — карточку не перезагружаем
         assert need(changed) is True  # цена/заголовок в выдаче изменились
         assert need(raw("999", loaded=False)) is True  # новое объявление
+
+
+async def test_old_published_listing_is_not_notified(sm):
+    """«Поднятое» на сайте старое объявление впервые попало к нам — в поиск да, в рассылку нет."""
+
+
+    async with sm() as s:
+        src = await _source(s)
+        src.warmup_mode = False
+        old = raw("501")
+        old.published_at = datetime.now(timezone.utc) - timedelta(days=30)
+        fresh = raw("502")
+        fresh.published_at = datetime.now(timezone.utc) - timedelta(hours=1)
+        stats = await ingest(s, src, ParseResult(listings=[old, fresh]), await load_index(s, src.id))
+        states = {li.external_id: li.notify_state for li in (await s.execute(select(Listing))).scalars().all()}
+        assert states == {"501": "skip", "502": "pending"} and len(stats.new_listing_ids) == 1
+
+
+async def test_flood_guard_stops_mass_notification(sm):
+    from app.services import settings as st
+    from app.services.ingest import run_parser
+
+    class Many(BaseParser):
+        code = "abkhazrealty"
+
+        async def collect(self, need_details):
+            await self.on_batch([raw(str(i)) for i in range(1, 4)])
+            return ParseResult(listings=[raw(str(i)) for i in range(1, 9)], complete=False)
+
+        def extract_id(self, url):
+            return None
+
+    async with sm() as s:
+        await st.set_value(s, "max_new_notify_per_pass", "5")
+        src = await _source(s)
+        src.warmup_mode = False
+        _res, stats = await run_parser(s, src, Many(None, {}))
+        await s.commit()
+        states = [li.notify_state for li in (await s.execute(select(Listing))).scalars().all()]
+    assert stats.flood_guard and len(states) == 8 and set(states) == {"skip"}
