@@ -84,7 +84,7 @@ async def run_source(
             done = result.warmup_done if result.warmup_done is not None else (
                 result.complete and deferred == 0 and not result.errors
             )
-            if src.warmup_mode and done:
+            if src.warmup_mode and done and stats.found > 0:  # пустой проход не завершает прогрев
                 src.warmup_mode = False  # первичная загрузка завершена
             src.last_success_at = utcnow()
             src.last_found = stats.found
@@ -92,6 +92,8 @@ async def run_source(
             if result.errors:
                 src.last_error = "; ".join(sorted(set(result.errors)))[:500]
                 src.last_error_at = utcnow()
+            else:
+                src.last_error = None  # старая ошибка не должна висеть после успешного прохода
             run = await s.get(ParserRun, run_id)
             run.ok, run.found, run.new, run.updated, run.removed = True, stats.found, stats.new, stats.updated, stats.removed
             run.unrecognized_locations = stats.unrecognized_locations

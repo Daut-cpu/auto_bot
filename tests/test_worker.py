@@ -145,3 +145,27 @@ def test_stuck_means_no_activity_not_long_run():
     assert w._is_stuck(src, now, 15)  # 16 мин тишины
     del w.clients[1]
     assert w._is_stuck(src, now, 15)  # нет клиента — по времени старта
+
+
+class EmptyParser(BaseParser):
+    code = "abkhaz_auto"
+
+    async def collect(self, need_details):
+        return ParseResult(listings=[], complete=True)
+
+    def extract_id(self, url):
+        return None
+
+
+async def test_empty_pass_keeps_warmup(sm, monkeypatch):
+    monkeypatch.setattr(wm, "get_parser_class", lambda code: EmptyParser)
+    async with sm() as s:
+        src = (await s.execute(select(Source).where(Source.code == "abkhaz_auto"))).scalar_one()
+        src.last_error = "old error"
+        await s.commit()
+        sid = src.id
+    await wm.run_source(sm, sid, wm.AdminAlerts(None, None))
+    async with sm() as s:
+        src = await s.get(Source, sid)
+        assert src.warmup_mode  # 0 найденных — не повод считать первичную загрузку завершённой
+        assert src.last_error is None
