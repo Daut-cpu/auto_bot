@@ -248,6 +248,13 @@ async def ingest(session: AsyncSession, source: Source, result: ParseResult, ind
             li.status, li.removed_at = ListingStatus.REMOVED, now
             stats.removed += 1
 
+    # перепроверенные карточки ещё на сайте
+    for checked in result.checked_urls:
+        li = index.l_url.get(url_hash(normalize_url(checked)))
+        if li is not None:
+            li.details_checked_at = now
+            li.last_seen_at = now
+
     # Не найдено в выдаче N полных проходов подряд → «снято»
     if result.complete:
         for li in index.l_url.values():
@@ -296,7 +303,25 @@ async def run_parser(session: AsyncSession, source: Source, parser: BaseParser) 
         partial.unrecognized_locations += part.unrecognized_locations
 
     parser.on_batch = save_batch
-    result = await parser.collect(make_need_details(index, max_age, utcnow()))
+    need = make_need_details(index, max_age, utcnow())
+
+    def is_unchanged(raw: RawListing) -> bool:
+        """Объявление уже в базе с теми же данными (или его контент давно удалён по сроку)."""
+        uhash = url_hash(normalize_url(raw.url))
+        li = index.listing_for(raw.external_id, uhash)
+        if li is not None:
+            return bool(raw.list_signature) and li.list_signature == raw.list_signature
+        return not need(raw)
+
+    parser.is_unchanged = is_unchanged
+    if int(parser.config.get("recheck_per_run", 0) or 0) > 0:
+        rows = await session.execute(
+            select(Listing.url).where(Listing.source_id == source.id, Listing.status == ListingStatus.ACTIVE)
+            .order_by(Listing.last_seen_at.asc().nulls_first())
+            .limit(int(parser.config["recheck_per_run"]))
+        )
+        parser.recheck_urls = [u for (u,) in rows.all() if u]
+    result = await parser.collect(need)
     stats = await ingest(session, source, result, index)
     stats.new += partial.new
     stats.updated += partial.updated

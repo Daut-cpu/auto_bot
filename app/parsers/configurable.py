@@ -159,7 +159,11 @@ class ConfigurableParser(BaseParser):
         budget = int(self.config.get("max_details_per_run", 150))
         batch_size = int(self.config.get("save_batch_size", 20))
         on_batch = getattr(self, "on_batch", None)
-        for section in self.config["sections"]:
+        sections = list(self.config["sections"])
+        for idx, section in enumerate(sections):
+            # Бюджет карточек делится между разделами поровну (остаток переходит дальше): иначе при
+            # первичной загрузке весь лимит уходит на первый раздел, а дома/участки/аренда ждут часами.
+            section_budget = budget // (len(sections) - idx)
             section_items: list[RawListing] = []
             url: str | None = section["url"]
             max_pages = int(section.get("max_pages") or self.config.get("max_pages", 30))
@@ -200,9 +204,10 @@ class ConfigurableParser(BaseParser):
             for raw in section_items:
                 if not need_details(raw):
                     continue
-                if budget <= 0:
+                if section_budget <= 0:
                     raw.hints["details_deferred"] = "1"
                     continue
+                section_budget -= 1
                 budget -= 1
                 try:
                     html = await self.http.get_text(raw.url)
