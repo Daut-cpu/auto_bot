@@ -20,7 +20,7 @@ from sqlalchemy import select
 from app.bot import delivery
 from app.bot.callbacks import AD, FE, FL
 from app.bot_main import build_dispatcher
-from app.db.models import AdminAuditLog, Filter, Notification, Source, User
+from app.db.models import AdminAuditLog, Filter, Listing, Notification, Source, User
 from app.services import settings as st
 from app.services.notifier import Notifier
 from tests.test_ingest import raw, run
@@ -266,3 +266,38 @@ async def test_delete_account_via_bot(env):
         assert (await s.execute(select(Filter))).first() is None
     keys = [k async for k in env["redis"].scan_iter("fsm:*6006*")]
     assert keys == []
+
+
+async def test_burst_limited_with_continue_button(env):
+    """Много новых объявлений по фильтру сразу: приходят 10 самых свежих, остальные — по кнопке «Продолжить»."""
+    from app.bot.callbacks import FL
+
+    sm, fake, notifier = env["sm"], env["fake"], env["notifier"]
+    await seed_listings(sm, 15, photos=False)
+    await send_text(env, 7007, "/start")
+    async with sm() as s:
+        u = (await s.execute(select(User).where(User.telegram_id == 7007))).scalar_one()
+        flt = Filter(user_id=u.id, category="property_sale", params={})
+        s.add(flt)
+        await s.flush()
+        for li in (await s.execute(select(Listing))).scalars().all():
+            s.add(Notification(user_id=u.id, listing_id=li.id, filter_id=flt.id, status="pending"))
+        await s.commit()
+        fid = flt.id
+    fake.requests.clear()
+    while await notifier.process_queue_once():
+        pass
+    texts = fake.texts()
+    cards = [t for t in texts if "Гагр" in t]
+    assert len(cards) == 10
+    assert texts[-1].startswith("По фильтру") and "5" in texts[-1]
+    markup = fake.requests[-1].reply_markup
+    assert markup.inline_keyboard[0][0].text == "Продолжить (5)"
+    # кнопка — то же, что «Показать ещё»: оставшиеся 5 объявлений
+    fake.requests.clear()
+    await press(env, 7007, FL(a="more", id=fid).pack())
+    await wait_tasks()
+    assert len([t for t in fake.texts() if "Гагр" in t]) == 5
+    async with sm() as s:
+        sent = (await s.execute(select(Notification).where(Notification.status == "sent"))).scalars().all()
+        assert len(sent) == 15

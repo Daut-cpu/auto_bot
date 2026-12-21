@@ -31,6 +31,7 @@ SETTINGS: list[SettingDef] = [
     SettingDef("initial_batch_size", 10, "Лимит первичной выдачи", 1, 30),
     SettingDef("photos_per_listing", 5, "Фото в карточке", 0, 10),
     SettingDef("global_send_rate", 25, "Глобальный лимит отправки, сообщ./сек", 1, 30),
+    SettingDef("notify_burst_limit", 10, "Новых объявлений по фильтру за раз (остальные — по кнопке «Продолжить»)", 1, 50),
     SettingDef("notify_max_age_hours", 72, "Рассылать как новые только опубликованные не раньше, часов назад", 1, 720),
     SettingDef("max_new_notify_per_pass", 50, "Предохранитель: макс. новых к рассылке за проход источника", 5, 1000),
     # парсинг / статусы

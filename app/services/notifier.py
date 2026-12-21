@@ -16,10 +16,10 @@ from aiogram.exceptions import (
     TelegramServerError,
 )
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto, LinkPreviewOptions
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.db.models import Listing, ListingStatus, Notification, NotificationStatus, User, UserStatus
+from app.db.models import Filter, Listing, ListingStatus, Notification, NotificationStatus, User, UserStatus
 from app.processing.urls import is_safe_source_url
 from app.services import reference
 from app.services import settings as st
@@ -88,6 +88,8 @@ class Notifier:
         self.sessionmaker = sessionmaker
         self.limiter = limiter or RateLimiter()
         self.stats = {"sent": 0, "errors": 0, "without_photo": 0}
+        # (user_id, filter_id) → сколько объявлений отложено; кнопка «Продолжить» уходит, когда пачка отправлена
+        self.deferred: dict[tuple[int, int], int] = {}
 
     async def _call(self, chat_id: int, weight: int, factory):
         for _ in range(4):
@@ -193,10 +195,12 @@ class Notifier:
                 )
             ).all()
             if not rows:
+                await self._send_continue_prompts(session)
                 return 0
+            dropped = await self._limit_bursts(session, {(n.user_id, n.filter_id) for n, _u, _l in rows})
             blocked: set[int] = set()
             for notif, user, li in rows:
-                if user.id in blocked:
+                if user.id in blocked or notif.id in dropped:
                     continue
                 if user.status != UserStatus.ACTIVE or not user.notifications_enabled or li.status != ListingStatus.ACTIVE:
                     await session.delete(notif)
@@ -205,7 +209,72 @@ class Notifier:
                 if not ok and notif.status == NotificationStatus.PENDING and notif.attempts == 0:
                     blocked.add(user.id)
                 await session.commit()
+            await self._send_continue_prompts(session)
             return len(rows)
+
+    async def _limit_bursts(self, session: AsyncSession, pairs: set[tuple[int, int | None]]) -> set[int]:
+        """Не больше N новых объявлений по фильтру за раз. Лишние уведомления удаляются из очереди —
+        объявления остаются «неотправленными» и выдаются по кнопке «Продолжить» (как «Показать ещё»)."""
+        limit = int(await st.get(session, "notify_burst_limit"))
+        dropped: set[int] = set()
+        for user_id, filter_id in pairs:
+            if filter_id is None:
+                continue
+            ids = (
+                await session.execute(
+                    select(Notification.id)
+                    .join(Listing, Listing.id == Notification.listing_id)
+                    .where(Notification.user_id == user_id, Notification.filter_id == filter_id,
+                           Notification.status == NotificationStatus.PENDING, Notification.attempts == 0)
+                    .order_by(Listing.published_at.desc().nulls_last(), Listing.id.desc())
+                )
+            ).scalars().all()
+            extra = list(ids[limit:])  # отправляем самые свежие, остальное — по кнопке
+            if not extra:
+                continue
+            await session.execute(delete(Notification).where(Notification.id.in_(extra)))
+            dropped.update(extra)
+            key = (user_id, filter_id)
+            self.deferred[key] = self.deferred.get(key, 0) + len(extra)
+        if dropped:
+            await session.commit()
+        return dropped
+
+    async def _send_continue_prompts(self, session: AsyncSession) -> None:
+        if not self.deferred:
+            return
+        from app.bot.callbacks import FL  # кнопки бота; импорт здесь, чтобы сервис не зависел от бота при загрузке
+        from app.bot.filter_schema import summary
+
+        for (user_id, filter_id), count in list(self.deferred.items()):
+            pending = (
+                await session.execute(
+                    select(func.count()).select_from(Notification).where(
+                        Notification.user_id == user_id, Notification.filter_id == filter_id,
+                        Notification.status.in_((NotificationStatus.PENDING, "sending")),
+                    )
+                )
+            ).scalar_one()
+            if pending:
+                continue  # пачка ещё отправляется — кнопка придёт после неё
+            del self.deferred[(user_id, filter_id)]
+            user = await session.get(User, user_id)
+            flt = await session.get(Filter, filter_id)
+            if user is None or flt is None or user.status != UserStatus.ACTIVE or not flt.enabled:
+                continue
+            resolver = await reference.get_resolver(session)
+            name = summary(flt.category, flt.params or {}, resolver, short=True)[:200]
+            markup = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+                text=f"Продолжить ({count})", callback_data=FL(a="more", id=filter_id).pack())]])
+            try:
+                await self._call(user.telegram_id, 1, lambda: self.bot.send_message(
+                    user.telegram_id, f"По фильтру «{name}» есть ещё новые объявления: {count}.",
+                    reply_markup=markup, parse_mode=None))
+            except UserBlockedBot:
+                await self._mark_user_blocked(session, user.id)
+                await session.commit()
+            except (RetryableError, TelegramBadRequest) as e:
+                log.warning("continue prompt failed: %s", type(e).__name__)
 
     async def run_forever(self, poll_sec: float = 2.0) -> None:
         while True:
