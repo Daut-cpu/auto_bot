@@ -9,10 +9,17 @@
 ## Быстрый старт (Docker)
 
 ```bash
-cp .env.example .env   # заполните BOT_TOKEN, ADMIN_TELEGRAM_ID, HASH_SALT, пароли
+cp .env.example .env
+```
+
+В `.env` обязательно заполните: `BOT_TOKEN`, `ADMIN_TELEGRAM_ID`, `HASH_SALT`, `POSTGRES_PASSWORD`, `REDIS_PASSWORD`, `BACKUP_PASSPHRASE`. Для паролей используйте буквы и цифры. Адреса `DATABASE_URL` и `REDIS_URL` Docker Compose собирает сам.
+
+```bash
 docker compose up -d --build
 docker compose logs -f bot worker
 ```
+
+Если PostgreSQL однажды запустился с другим паролем, он хранится в томе `pgdata`, и новый пароль из `.env` не подействует. На новой установке без данных том можно удалить: `docker compose down -v` (удаляет все данные БД).
 
 Сервисы: `postgres` и `redis` (только внутренняя сеть, без публикации портов), `migrate` (применяет миграции и завершается), `bot` (интерфейс + отправка уведомлений), `worker` (парсеры, сопоставление с фильтрами, курсы валют, очистка), `backup` (ежедневная зашифрованная копия). Все сервисы перезапускаются автоматически (`restart: unless-stopped`).
 

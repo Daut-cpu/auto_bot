@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from datetime import datetime, timedelta, timezone
 
 from aiogram import Bot
@@ -46,7 +47,10 @@ class AdminAlerts:
             log.warning("admin alert failed: %s", type(e).__name__)
 
 
-async def run_source(sm: async_sessionmaker[AsyncSession], source_id: int, alerts: AdminAlerts) -> None:
+async def run_source(
+    sm: async_sessionmaker[AsyncSession], source_id: int, alerts: AdminAlerts,
+    clients: dict[int, PoliteHttpClient] | None = None,
+) -> None:
     async with sm() as s:
         src = await s.get(Source, source_id)
         if src is None:
@@ -65,6 +69,8 @@ async def run_source(sm: async_sessionmaker[AsyncSession], source_id: int, alert
     http = PoliteHttpClient(
         get_settings().http_user_agent, delay_sec=float({**defaults, **cfg}.get("request_delay_sec", 1.5))
     )
+    if clients is not None:
+        clients[source_id] = http  # по нему планировщик видит, идёт ли обход
     error: str | None = None
     blocked = False
     try:
@@ -100,6 +106,8 @@ async def run_source(sm: async_sessionmaker[AsyncSession], source_id: int, alert
         log.exception("source %s failed", code)
     finally:
         await http.aclose()
+        if clients is not None and clients.get(source_id) is http:
+            del clients[source_id]
 
     if error is not None:
         async with sm() as s:
@@ -123,6 +131,7 @@ class Worker:
     def __init__(self, sm: async_sessionmaker[AsyncSession], redis: Redis | None, alerts: AdminAlerts):
         self.sm, self.redis, self.alerts = sm, redis, alerts
         self.running: dict[int, asyncio.Task] = {}
+        self.clients: dict[int, PoliteHttpClient] = {}
         self.last_cleanup = datetime.min.replace(tzinfo=timezone.utc)
         self.last_rates = datetime.min.replace(tzinfo=timezone.utc)
         self.last_recalc = datetime.min.replace(tzinfo=timezone.utc)
@@ -134,9 +143,13 @@ class Worker:
             now = utcnow()
             for src in sources:
                 if src.id in self.running and not self.running[src.id].done():
-                    if src.running_since and now - src.running_since > timedelta(minutes=stuck_min):
+                    if self._is_stuck(src, now, stuck_min):
                         self.running[src.id].cancel()
-                        await self.alerts.send(f"stuck:{src.code}", f"Источник {src.name}: проход завис более {stuck_min} мин и был прерван.")
+                        await self.alerts.send(
+                            f"stuck:{src.code}",
+                            f"Источник {src.name}: более {stuck_min} мин нет обращений к сайту — проход прерван. "
+                            "Уже найденные объявления сохранены.",
+                        )
                     continue
                 if src.running_since is not None:
                     # остался флаг от прошлого запуска процесса
@@ -144,8 +157,20 @@ class Worker:
                 due = src.enabled and (src.last_run_at is None or now - src.last_run_at >= timedelta(minutes=src.interval_minutes))
                 if due or src.run_requested_at is not None:
                     # ручной запуск возможен и для выключенного источника
-                    self.running[src.id] = asyncio.create_task(run_source(self.sm, src.id, self.alerts))
+                    self.running[src.id] = asyncio.create_task(run_source(self.sm, src.id, self.alerts, self.clients))
             await s.commit()
+
+    def _is_stuck(self, src: Source, now: datetime, stuck_min: int) -> bool:
+        """Завис = нет запросов к сайту дольше stuck_min (долгий, но живой полный проход не прерывается).
+
+        Страховка: проход дольше 12 ч прерывается в любом случае.
+        """
+        if src.running_since and now - src.running_since > timedelta(hours=12):
+            return True
+        http = self.clients.get(src.id)
+        if http is None:
+            return bool(src.running_since and now - src.running_since > timedelta(minutes=stuck_min))
+        return time.monotonic() - http.last_activity > stuck_min * 60
 
     async def match(self, batch: int = 500) -> None:
         async with self.sm() as s:

@@ -149,9 +149,18 @@ class ConfigurableParser(BaseParser):
 
     # ---------------- обход ----------------
     async def collect(self, need_details: Callable[[RawListing], bool]) -> ParseResult:
+        """Обход по разделам: выдача раздела → карточки раздела.
+
+        Загруженные карточки отдаются пачками в `self.on_batch` (если задан), чтобы найденное
+        сохранялось по ходу прохода, а не только в конце: прерванный долгий проход не теряет работу.
+        """
         result = ParseResult()
         by_url: dict[str, RawListing] = {}
+        budget = int(self.config.get("max_details_per_run", 150))
+        batch_size = int(self.config.get("save_batch_size", 20))
+        on_batch = getattr(self, "on_batch", None)
         for section in self.config["sections"]:
+            section_items: list[RawListing] = []
             url: str | None = section["url"]
             max_pages = int(section.get("max_pages") or self.config.get("max_pages", 30))
             page = 1
@@ -175,6 +184,7 @@ class ConfigurableParser(BaseParser):
                 new_items = [i for i in items if i.url not in by_url]
                 for i in new_items:
                     by_url[i.url] = i
+                section_items.extend(new_items)
                 if not new_items:
                     break
                 page += 1
@@ -186,29 +196,35 @@ class ConfigurableParser(BaseParser):
                     next_url = self.config["page_url_template"].format(url=section["url"], n=page)
                 url = next_url
 
+            batch: list[RawListing] = []
+            for raw in section_items:
+                if not need_details(raw):
+                    continue
+                if budget <= 0:
+                    raw.hints["details_deferred"] = "1"
+                    continue
+                budget -= 1
+                try:
+                    html = await self.http.get_text(raw.url)
+                    self.parse_detail(html, raw)
+                    batch.append(raw)
+                except NotFoundError:
+                    result.gone_urls.append(raw.url)
+                    raw.hints["details_deferred"] = "1"
+                except SourceBlockedError:
+                    raise
+                except Exception as e:
+                    log.warning("detail page error %s: %s", self.code, type(e).__name__)
+                    result.errors.append(f"detail error: {type(e).__name__}")
+                    raw.hints["details_deferred"] = "1"
+                if on_batch and len(batch) >= batch_size:
+                    await on_batch(batch)
+                    batch = []
+            if on_batch and batch:
+                await on_batch(batch)
+
         if not by_url and result.errors:
             # Ни одна страница выдачи не загрузилась — это сбой прохода, а не «пустой источник».
             raise SourceUnavailableError("; ".join(sorted(set(result.errors))))
-
-        budget = int(self.config.get("max_details_per_run", 150))
-        for raw in by_url.values():
-            if not need_details(raw):
-                continue
-            if budget <= 0:
-                raw.hints["details_deferred"] = "1"
-                continue
-            budget -= 1
-            try:
-                html = await self.http.get_text(raw.url)
-                self.parse_detail(html, raw)
-            except NotFoundError:
-                result.gone_urls.append(raw.url)
-                raw.hints["details_deferred"] = "1"
-            except SourceBlockedError:
-                raise
-            except Exception as e:
-                log.warning("detail page error %s: %s", self.code, type(e).__name__)
-                result.errors.append(f"detail error: {type(e).__name__}")
-                raw.hints["details_deferred"] = "1"
         result.listings = list(by_url.values())
         return result

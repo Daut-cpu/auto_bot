@@ -33,7 +33,7 @@ SETTINGS: list[SettingDef] = [
     SettingDef("global_send_rate", 25, "Глобальный лимит отправки, сообщ./сек", 1, 30),
     # парсинг / статусы
     SettingDef("missed_passes_to_remove", 3, "Проходов без объявления до «снято»", 1, 50),
-    SettingDef("stuck_run_minutes", 30, "Зависший проход парсера, мин", 5, 240),
+    SettingDef("stuck_run_minutes", 15, "Проход парсера считается зависшим, если столько минут нет запросов к сайту", 5, 240),
     # хранение (раздел 20)
     SettingDef("listing_keep_after_removed_days", 7, "Хранить снятые объявления, дней", 0, 7),
     SettingDef("listing_max_age_days", 90, "Макс. срок контента объявления, дней", 1, 90),

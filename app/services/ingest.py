@@ -282,6 +282,25 @@ async def mark_listing_gone(session: AsyncSession, listing_id: int) -> None:
 async def run_parser(session: AsyncSession, source: Source, parser: BaseParser) -> tuple[ParseResult, IngestStats]:
     index = await load_index(session, source.id)
     max_age = int(await st.get(session, "listing_max_age_days"))
+    partial = IngestStats()
+
+    async def save_batch(batch: list[RawListing]) -> None:
+        # Промежуточное сохранение: новые/обновлённые объявления видны сразу. «Снято» здесь не считается
+        # (complete=False) — это делает только итоговый вызов по полной выдаче.
+        part = await ingest(session, source, ParseResult(listings=list(batch), complete=False), index)
+        await session.commit()
+        partial.new += part.new
+        partial.updated += part.updated
+        partial.removed += part.removed
+        partial.new_listing_ids.extend(part.new_listing_ids)
+        partial.unrecognized_locations += part.unrecognized_locations
+
+    parser.on_batch = save_batch
     result = await parser.collect(make_need_details(index, max_age, utcnow()))
     stats = await ingest(session, source, result, index)
+    stats.new += partial.new
+    stats.updated += partial.updated
+    stats.removed += partial.removed
+    stats.new_listing_ids = partial.new_listing_ids + stats.new_listing_ids
+    stats.unrecognized_locations += partial.unrecognized_locations
     return result, stats
